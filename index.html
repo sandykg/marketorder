@@ -177,7 +177,38 @@ async function saveBackup(){const txt=backupText(),name=`market-orders-backup-${
   try{if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:'Market orders backup'});done();return}}catch(e){if(e?.name==='AbortError')return}
   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);done();
   function done(){S.lastBackup=Date.now();persist();setSync();closeSheet();toast('Backup saved')}}
-if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+async function saveFile(name,text,type){const file=new File([text],name,{type});
+  try{if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:name});return true}}catch(e){if(e?.name==='AbortError')return false}
+  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);return true}
+function parseCsv(t){const rows=[];let row=[],f='',q=false;t=t.replace(/^\uFEFF/,'');
+  for(let i=0;i<t.length;i++){const c=t[i];
+    if(q){if(c=='"'){if(t[i+1]=='"'){f+='"';i++}else q=false}else f+=c}
+    else if(c=='"')q=true;else if(c==','||c=='\t'){row.push(f);f=''}else if(c=='\n'||c=='\r'){if(c=='\r'&&t[i+1]=='\n')i++;row.push(f);rows.push(row);row=[];f=''}else f+=c}
+  if(f||row.length){row.push(f);rows.push(row)}return rows.map(r=>r.map(x=>x.trim())).filter(r=>r.some(Boolean))}
+function itemsCsv(){const cell=v=>{const s=String(v??'');return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
+  return ['Name,Price,Category',...live('items').sort((a,b)=>(catName(a.cat)||'~').localeCompare(catName(b.cat)||'~')||(a.name||'').localeCompare(b.name||'')).map(i=>[i.name,i.price,catName(i.cat)].map(cell).join(','))].join('\n')}
+function importItems(text){const rows=parseCsv(text||'');if(!rows.length){toast('That file is empty');return}
+  let ni=0,np=1,nc=2,start=0;const h=rows[0].map(x=>x.toLowerCase());
+  if(h.some(x=>/name|item|price|categ/.test(x))){start=1;ni=h.findIndex(x=>/name|item/.test(x));np=h.findIndex(x=>/price|rate|mrp|amount/.test(x));nc=h.findIndex(x=>/categ|group|type/.test(x));
+    if(ni<0||np<0){toast('Needs Name and Price columns');return}}
+  const catBy={};for(const c of live('categories'))catBy[c.name.trim().toLowerCase()]=c.id;
+  const itemBy={};for(const i of live('items'))itemBy[(i.name||'').trim().toLowerCase()]=i;
+  let add=0,upd=0,newc=0,skip=0;
+  for(const r of rows.slice(start)){const name=(r[ni]||'').trim(),price=parseFloat(String(r[np]||'').replace(/[^0-9.\-]/g,''));
+    if(!name||!isFinite(price)||price<0){skip++;continue}
+    const cn=nc>=0?(r[nc]||'').trim():'';let cat='';
+    if(cn){cat=catBy[cn.toLowerCase()];if(!cat){cat=uid();put('categories',{id:cat,name:cn});catBy[cn.toLowerCase()]=cat;newc++}}
+    const ex=itemBy[name.toLowerCase()];
+    if(ex){if(ex.price!==price||(ex.cat||'')!==cat){put('items',{...ex,price,cat});upd++}}
+    else{const it={id:uid(),name,price,cat};put('items',it);itemBy[name.toLowerCase()]=it;add++}}
+  closeSheet();renderMain();
+  toast(`${add} added, ${upd} updated${newc?`, ${newc} new categor${newc==1?'y':'ies'}`:''}${skip?`, ${skip} skipped`:''}`)}
+function openItemsUp(){showSheet(`<div class="sh" role="dialog" aria-modal="true" aria-label="Upload items">${head('Upload items')}
+   <div class="shb"><p class="sub">Choose a CSV file (from Excel, Google Sheets or Numbers) with the columns <b>Name, Price, Category</b>. Missing categories are created. Items with a name you already have get their price and category updated. Nothing is deleted.</p>
+    <div class="stackf"><label class="big add" style="display:grid;place-items:center">Choose items file<input type="file" id="items-file" accept=".csv,text/csv,text/plain" hidden></label>
+    <textarea id="items-text" rows="6" placeholder="Or paste rows here, e.g.&#10;Name,Price,Category&#10;Orange Soda,300,Beverages"></textarea>
+    <button class="big btn pri" data-act="items-paste">Upload pasted rows</button></div></div></div>`,'itemsup')}
+if('serviceWorker' in navigator){const had=!!navigator.serviceWorker.controller;let rl=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!rl){rl=true;location.reload()}});addEventListener('load',()=>navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(()=>{}))}
 
 /* ---------- UI state ---------- */
 let tab='orders',filter='open',q={orders:'',customers:'',items:''},icatMain='all';
@@ -199,6 +230,7 @@ function renderMain(){
   else m.innerHTML=`<div class="two"><button class="big add" data-act="new-item">+ Add item</button><button class="big btn" data-act="cats" style="flex:.7">Categories</button></div>
     <div class="bar"><input id="q-items" type="search" placeholder="Search items" value="${esc(q.items)}" autocomplete="off"></div>
     <div class="chips" id="chips"></div><div id="list"></div>
+    <div class="foot"><button class="link" data-act="items-up">Upload items file</button><button class="link" data-act="items-down">Download items file</button></div>
     <div class="foot"><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
   renderList();
 }
@@ -377,6 +409,9 @@ document.addEventListener('click',e=>{
   case 'del-cat':{saveCatNames();const prev=remove('categories',id);updCatList();toast(`${prev.name} deleted. Its items now have no category.`,()=>{restore('categories',prev);if(sheet?.type==='cats')updCatList();renderMain()});break}
   case 'save-cats':saveCatNames();closeSheet();renderMain();break;
   case 'backup':openBackup();break;
+  case 'items-up':openItemsUp();break;
+  case 'items-paste':importItems($('items-text').value);break;
+  case 'items-down':if(!live('items').length){toast('No items yet');break}saveFile('market-items.csv',itemsCsv(),'text/csv').then(ok=>ok&&toast('Items file saved'));break;
   case 'bk-save':saveBackup();break;
   case 'bk-copy':navigator.clipboard.writeText(backupText()).then(()=>toast('Backup copied'),()=>{$('bk-text').value=backupText();$('bk-text').select();toast('Select and copy the text')});break;
   case 'bk-paste':mergeIn($('bk-text').value.trim());break;
@@ -390,7 +425,7 @@ document.addEventListener('input',e=>{const t=e.target,id=t.id;queueMicrotask(ke
   else if(id==='o-note')draft.note=t.value;
   else if(id.startsWith('nc-'))draft.nc[id.slice(3)]=t.value;
 });
-document.addEventListener('change',e=>{if(e.target.id==='bk-file'&&e.target.files[0]){e.target.files[0].text().then(mergeIn);return}if(e.target.id==='i-cat'){const nw=e.target.value==='__new';$('i-newcat-l').hidden=!nw;if(nw)$('i-newcat').focus()}});
+document.addEventListener('change',e=>{if(e.target.id==='bk-file'&&e.target.files[0]){e.target.files[0].text().then(mergeIn);return}if(e.target.id==='items-file'&&e.target.files[0]){e.target.files[0].text().then(importItems);return}if(e.target.id==='i-cat'){const nw=e.target.value==='__new';$('i-newcat-l').hidden=!nw;if(nw)$('i-newcat').focus()}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sheet)closeSheet();
   if(e.key==='Enter'&&e.target.id==='newcat'){e.preventDefault();document.querySelector('[data-act=add-cat]').click()}
   if(e.key==='Enter'&&e.target.id==='cl-price'){e.preventDefault();document.querySelector('[data-act=add-custom]').click()}});
