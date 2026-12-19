@@ -52,6 +52,7 @@ main{max-width:720px;margin:0 auto;padding:16px}
 .pre{font-style:normal;color:var(--warn);font-weight:600}
 .pills{display:flex;gap:8px;padding:4px 14px 12px}
 .pill{flex:1;border-radius:12px;border:1.5px solid var(--line);font-weight:600;font-size:15px;background:var(--bg)}
+.pill.wa{flex:.75;color:#128c4a;border-color:#25d366}
 .pill[aria-pressed=true]{background:var(--on);border-color:var(--on);color:#fff}
 .btn{padding:0 16px;border-radius:12px;background:var(--card);border:1.5px solid var(--line);font-weight:600}
 .btn.pri{background:var(--leaf);border-color:var(--leaf);color:#fff}
@@ -108,6 +109,7 @@ nav button[aria-current=page]{color:var(--leaf2)}
 #toast[hidden]{display:none}
 #toast button{color:#9ee6b2;font-weight:800;padding:0 10px}
 textarea{resize:vertical}
+[hidden]{display:none!important}
 .note{font-style:italic}
 </style>
 </head>
@@ -139,7 +141,16 @@ function remove(k,id){const r=S[k][id];if(!r)return null;const prev={...r};put(k
 function restore(k,prev){const {del,...rest}=prev;put(k,rest)}
 
 const fmt=n=>{const v=Math.round((+n||0)*100)/100;return S.cur+v.toLocaleString('en-IN',{minimumFractionDigits:v%1?2:0,maximumFractionDigits:2})};
-const total=o=>(o.lines||[]).reduce((s,l)=>s+(+l.price||0)*(+l.qty||0),0);
+const total=o=>(o.lines||[]).reduce((s,l)=>s+(+l.price||0)*(+l.qty||0),0)+(+o.delivery||0);
+function waPhone(p){const t=String(p||'').trim(),d=t.replace(/\D/g,'');if(t.startsWith('+'))return d;if(d.startsWith('00'))return d.slice(2);if(d.length==10)return '91'+d;if(d.length==11&&d[0]=='0')return '91'+d.slice(1);return d}
+function waText(o,c){const nm=(c?.name||'').trim();
+  const L=[`Hi ${nm||'there'}, thank you for your order!`,'',`*Order #${o.n}*`];
+  for(const l of o.lines||[])L.push(`• ${l.qty} × ${l.name}: ${fmt(l.price*l.qty)}`);
+  if(+o.delivery)L.push(`• Delivery: ${fmt(o.delivery)}`);
+  L.push(`*Total: ${fmt(total(o))}*`,o.paid?'Payment received, thank you.':'Payment: pending');
+  if(o.pre)L.push('','As this is a pre-order, could you please share:','1. Your delivery address','2. The name and phone number of the person receiving it, if it is someone else');
+  return L.join('\n')}
+function openWA(phone,text){const url=`https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`;let w=null;try{w=window.open(url,'_blank')}catch{}if(!w)location.href=url}
 const cname=c=>c?(c.name||c.phone||c.email||'Customer'):'Walk-up';
 const custOf=o=>o.cust?S.customers[o.cust]:null;
 const catName=id=>{const c=S.categories[id];return c&&!c.del?c.name:''};
@@ -157,7 +168,7 @@ function setSync(){const el=$('sync');if(!el)return;
   if(!lsOk){el.textContent='Not saving: tap for help';el.className='err';return}
   if(snapFail){el.textContent='Auto backup failed: tap';el.className='err';return}
   const unsaved=hasData()&&(S.changed||0)>(S.lastBackup||0);
-  el.textContent=unsaved?'Saved · tap to back up to iCloud':'Saved · backed up';el.className=unsaved?'off':''}
+  el.textContent=unsaved?'Tap to back up':'Backed up';el.className=unsaved?'off':''}
 
 /* automatic backups: a checked copy in IndexedDB (separate from main storage) every 2 minutes when something changed */
 let snapFail=false,lastSnapSig='';const SNAP_KEEP=50,SNAP_DAYS=14;
@@ -267,7 +278,7 @@ function renderMain(){
     <div class="bar"><input id="q-items" type="search" placeholder="Search items" value="${esc(q.items)}" autocomplete="off"></div>
     <div class="chips" id="chips"></div><div id="list"></div>
     <div class="foot"><button class="link" data-act="items-up">Upload items file</button><button class="link" data-act="items-down">Download items file</button></div>
-    <div class="foot"><span class="sub">App version 6</span><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
+    <div class="foot"><span class="sub">App version 7</span><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
   renderList();
 }
 function refresh(){if($('list'))renderList();if(sheet?.type==='order'){updCust();updCats();updGrid()}}
@@ -303,13 +314,13 @@ function orderCard(o){const c=custOf(o);
   return `<article class="card"><button class="cardmain" data-act="open-order" data-id="${esc(o.id)}">
     <span class="row"><b>${esc(cname(c))}</b><b class="amt">${esc(fmt(total(o)))}</b></span>
     <span class="sub">#${esc(o.n)} · ${esc(when(o.created))}${o.pre?' · <em class="pre">Pre-order</em>':''}</span>
-    <span class="sub">${items}</span>${o.note?`<span class="sub note">${esc(o.note)}</span>`:''}</button>
+    <span class="sub">${items}${+o.delivery?` + delivery ${esc(fmt(o.delivery))}`:''}</span>${o.note?`<span class="sub note">${esc(o.note)}</span>`:''}</button>
     <div class="pills"><button class="pill" data-act="tpaid" data-id="${esc(o.id)}" aria-pressed="${!!o.paid}">${o.paid?'✓ Paid':'Not paid'}</button>
-    <button class="pill" data-act="tdone" data-id="${esc(o.id)}" aria-pressed="${!!o.done}">${o.done?'✓ Fulfilled':'Not fulfilled'}</button></div></article>`}
+    <button class="pill" data-act="tdone" data-id="${esc(o.id)}" aria-pressed="${!!o.done}">${o.done?'✓ Fulfilled':'Not fulfilled'}</button>${c?.phone?`<button class="pill wa" data-act="wa-order" data-id="${esc(o.id)}">WhatsApp</button>`:''}</div></article>`}
 
 /* ---------- sheets ---------- */
 function showSheet(html,type){sheet={type};const s=$('sheet');s.innerHTML=html;s.hidden=false;document.body.style.overflow='hidden'}
-function keepDraft(){try{if(sheet?.type==='order'&&draft)localStorage.setItem(KEY+'-draft',JSON.stringify(draft));else localStorage.removeItem(KEY+'-draft')}catch{}}
+function keepDraft(){if(sheet?.type==='order')updWa();try{if(sheet?.type==='order'&&draft)localStorage.setItem(KEY+'-draft',JSON.stringify(draft));else localStorage.removeItem(KEY+'-draft')}catch{}}
 function closeSheet(){sheet=null;draft=null;try{localStorage.removeItem(KEY+'-draft')}catch{}const s=$('sheet');s.hidden=true;s.innerHTML='';document.body.style.overflow=''}
 const head=(title,right)=>`<header class="shh"><button class="txt" data-act="close" style="justify-self:start">Cancel</button><h2>${title}</h2>${right||'<span></span>'}</header>`;
 
@@ -325,10 +336,11 @@ function openOrder(id,custId,restored){
     <div class="row2"><button class="link" data-act="custom-line">+ Item not on the list</button></div>
     <div class="inline" id="custom" hidden><input id="cl-name" placeholder="Item name" autocomplete="off"><input id="cl-price" inputmode="decimal" placeholder="Price" autocomplete="off"><button class="btn pri" data-act="add-custom">Add</button></div>
     <div class="lines" id="lines"></div>
+    <label class="fl">Delivery charge (${esc(S.cur)})<input id="o-del" inputmode="decimal" placeholder="0" value="${+draft.delivery?esc(draft.delivery):''}" autocomplete="off"></label>
     <h3>Status</h3><div class="tog" id="tog"></div>
     <label class="fl">Note<textarea id="o-note" rows="2" placeholder="Pickup day, special requests">${esc(draft.note)}</textarea></label>
     ${draft.id?'<button class="btn danger" data-act="del-order">Delete order</button>':''}
-   </div><footer class="shf"><button class="big add" data-act="save-order" id="savebtn"></button></footer></div>`,'order');
+   </div><footer class="shf two"><button class="big add" data-act="save-order" id="savebtn"></button><button class="big btn pill wa" data-act="save-wa" id="wabtn" hidden style="flex:.5">Save + WhatsApp</button></footer></div>`,'order');
   updCust();updCats();updGrid();updLines();updTog();
 }
 function recentCust(n){const seen=new Set,out=[];for(const o of live('orders').sort((a,b)=>b.created-a.created)){const c=S.customers[o.cust];if(c&&!c.del&&!seen.has(c.id)){seen.add(c.id);out.push(c);if(out.length>=n)break}}return out}
@@ -352,8 +364,10 @@ function updGrid(){const g=$('grid');if(!g)return;const t=iq.trim().toLowerCase(
 function updLines(){const el=$('lines');if(!el)return;
   el.innerHTML=draft.lines.map((l,i)=>`<div class="ln"><span><b>${esc(l.name)}</b><span class="sub">${esc(fmt(l.price))} each</span></span>
     <span class="qty"><button data-act="qm" data-i="${i}" aria-label="One less">−</button><span>${esc(l.qty)}</span><button data-act="qp" data-i="${i}" aria-label="One more">+</button></span><b>${esc(fmt(l.price*l.qty))}</b></div>`).join('')
+    +(+draft.delivery?`<div class="ln"><span><b>Delivery</b></span><span></span><b>${esc(fmt(draft.delivery))}</b></div>`:'')
     +`<div class="tot"><span>Total</span><span>${esc(fmt(total(draft)))}</span></div>`;
-  $('savebtn').textContent=`Save order · ${fmt(total(draft))}`}
+  $('savebtn').textContent=`Save order · ${fmt(total(draft))}`;updWa()}
+function updWa(){const wb=$('wabtn');if(wb&&draft)wb.hidden=!(S.customers[draft.cust]?.phone||draft.nc?.phone)}
 function updTog(){$('tog').innerHTML=[['paid','Paid',''],['done','Fulfilled',''],['pre','Pre-order','p']].map(([k,l,c])=>`<button class="${c}" data-act="tog" data-k="${k}" aria-pressed="${!!draft[k]}">${draft[k]?'✓ ':''}${l}</button>`).join('')}
 function addLine(item,name,price){const l=item&&draft.lines.find(x=>x.item===item);if(l)l.qty++;else draft.lines.push({item,name,price:+price||0,qty:1});updLines();updGrid()}
 function saveOrder(){
@@ -362,8 +376,8 @@ function saveOrder(){
     if(nc.name||nc.phone||nc.email){cust=uid();put('customers',{id:cust,...nc,created:Date.now()})}}
   const lines=draft.lines.filter(l=>l.qty>0);
   if(!lines.length&&!cust){toast('Add an item or a customer first');return}
-  const o={id:draft.id||uid(),n:draft.n||nextN(),created:draft.created||Date.now(),cust:cust||'',lines,paid:!!draft.paid,done:!!draft.done,pre:!!draft.pre,note:(draft.note||'').trim()};
-  put('orders',o);closeSheet();renderMain();toast(`Order #${o.n} saved · ${fmt(total(o))}`)}
+  const o={id:draft.id||uid(),n:draft.n||nextN(),created:draft.created||Date.now(),cust:cust||'',lines,paid:!!draft.paid,done:!!draft.done,pre:!!draft.pre,note:(draft.note||'').trim(),delivery:+draft.delivery||0};
+  put('orders',o);closeSheet();renderMain();toast(`Order #${o.n} saved · ${fmt(total(o))}`);return o}
 
 function openCust(id){const c=id?S.customers[id]:null;draft=c?clean(c):{id:null,name:'',phone:'',email:''};
   const os=c?live('orders').filter(o=>o.cust===c.id).sort((a,b)=>b.created-a.created):[];
@@ -371,7 +385,7 @@ function openCust(id){const c=id?S.customers[id]:null;draft=c?clean(c):{id:null,
    <div class="shb"><label class="fl">Name<input id="c-name" value="${esc(draft.name)}" autocomplete="off"></label>
     <label class="fl">Phone<input id="c-phone" type="tel" value="${esc(draft.phone)}" autocomplete="off"></label>
     <label class="fl">Email<input id="c-email" type="email" value="${esc(draft.email)}" autocomplete="off"></label>
-    ${c?`<div style="margin-top:16px"><button class="big add" data-act="cust-order" data-id="${esc(c.id)}">+ New order for ${esc(cname(c))}</button></div>
+    ${c?`<div style="margin-top:16px" class="two"><button class="big add" data-act="cust-order" data-id="${esc(c.id)}">+ New order</button>${c.phone?`<button class="big btn pill wa" data-act="wa-cust" data-id="${esc(c.id)}" style="flex:.6">WhatsApp</button>`:''}</div>
     <h3>${os.length} order${os.length==1?'':'s'} · ${esc(fmt(os.reduce((s,o)=>s+total(o),0)))}</h3>${os.map(orderCard).join('')}
     <button class="btn danger" data-act="del-cust">Delete customer</button>`:''}
    </div><footer class="shf"><button class="big add" data-act="save-cust">Save customer</button></footer></div>`,'cust')}
@@ -433,6 +447,9 @@ document.addEventListener('click',e=>{
   case 'new-cust':openCust();break;
   case 'open-cust':openCust(id);break;
   case 'save-cust':saveCust();break;
+  case 'wa-order':{const o=S.orders[id],c=o&&custOf(o);if(c?.phone)openWA(c.phone,waText(o,c));break}
+  case 'wa-cust':{const c=S.customers[id];if(!c?.phone)break;const o=live('orders').filter(x=>x.cust===id).sort((a,b)=>b.created-a.created)[0];openWA(c.phone,o?waText(o,c):`Hi ${c.name||'there'}, `);break}
+  case 'save-wa':{const ph=S.customers[draft.cust]?.phone||draft.nc?.phone;const o=saveOrder();if(o&&ph)openWA(ph,waText(o,custOf(o)));break}
   case 'cust-order':closeSheet();tab='orders';renderMain();openOrder(null,id);break;
   case 'del-cust':{const prev=remove('customers',draft.id);closeSheet();renderMain();toast(`${cname(prev)} deleted`,()=>{restore('customers',prev);renderMain()});break}
   case 'new-item':openItem();break;
@@ -460,6 +477,7 @@ document.addEventListener('input',e=>{const t=e.target,id=t.id;queueMicrotask(ke
   else if(id==='cq'){cq=t.value;updRes()}
   else if(id==='iq'){iq=t.value;updGrid()}
   else if(id==='o-note')draft.note=t.value;
+  else if(id==='o-del'){const v=parseFloat(t.value.replace(/[^0-9.]/g,''));draft.delivery=isFinite(v)?v:0;updLines()}
   else if(id.startsWith('nc-'))draft.nc[id.slice(3)]=t.value;
 });
 document.addEventListener('change',e=>{if(e.target.id==='bk-file'&&e.target.files[0]){e.target.files[0].text().then(mergeIn);return}if(e.target.id==='items-file'&&e.target.files[0]){e.target.files[0].text().then(importItems);return}if(e.target.id==='i-cat'){const nw=e.target.value==='__new';$('i-newcat-l').hidden=!nw;if(nw)$('i-newcat').focus()}});
@@ -468,8 +486,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sheet)closeSheet();
   if(e.key==='Enter'&&e.target.id==='cl-price'){e.preventDefault();document.querySelector('[data-act=add-custom]').click()}});
 
 function copyCsv(){const cell=v=>{const s=String(v??'');return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
-  const rows=[['Order','Date','Customer','Phone','Email','Items','Total','Paid','Fulfilled','Pre-order','Note']].concat(live('orders').sort((a,b)=>a.created-b.created).map(o=>{const c=custOf(o);
-    return [o.n,new Date(o.created).toLocaleString(),cname(c),c?.phone,c?.email,(o.lines||[]).map(l=>l.qty+'x '+l.name).join('; '),total(o).toFixed(2),o.paid?'yes':'no',o.done?'yes':'no',o.pre?'yes':'no',o.note]}));
+  const rows=[['Order','Date','Customer','Phone','Email','Items','Delivery','Total','Paid','Fulfilled','Pre-order','Note']].concat(live('orders').sort((a,b)=>a.created-b.created).map(o=>{const c=custOf(o);
+    return [o.n,new Date(o.created).toLocaleString(),cname(c),c?.phone,c?.email,(o.lines||[]).map(l=>l.qty+'x '+l.name).join('; '),+o.delivery||0,total(o).toFixed(2),o.paid?'yes':'no',o.done?'yes':'no',o.pre?'yes':'no',o.note]}));
   const csv=rows.map(r=>r.map(cell).join(',')).join('\n');
   navigator.clipboard.writeText(csv).then(()=>toast('Orders copied. Paste into a spreadsheet.'),()=>{
     showSheet(`<div class="sh" role="dialog" aria-modal="true" aria-label="CSV">${head('Orders CSV')}<div class="shb"><p class="sub">Select all and copy.</p><textarea rows="16" readonly>${esc(csv)}</textarea></div></div>`,'csv')})}
