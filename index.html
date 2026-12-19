@@ -130,11 +130,11 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 function guessCur(){const r=((navigator.language||'').split('-')[1]||'').toUpperCase();return {IN:'₹',GB:'£',IE:'€',DE:'€',FR:'€',ES:'€',IT:'€',NL:'€',PT:'€',ZA:'R',JP:'¥'}[r]||'$'}
 
 let S={customers:{},orders:{},items:{},categories:{},cur:'₹'},lsOk=true;
-try{const j=JSON.parse(localStorage.getItem(KEY)||'null');if(j)for(const k of [...KINDS,'cur','inr','lastBackup'])if(j[k])S[k]=j[k]}catch{lsOk=false}
+try{const j=JSON.parse(localStorage.getItem(KEY)||'null');if(j)for(const k of [...KINDS,'cur','inr','lastBackup','changed','lastSnap'])if(j[k])S[k]=j[k]}catch{var loadBroken=true}
 if(!S.inr){S.cur='₹';S.inr=1;try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}}
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(S));lsOk=true}catch{lsOk=false;setSync()}}
 const live=k=>Object.values(S[k]).filter(r=>r&&!r.del);
-function put(k,rec){rec.u=Date.now();S[k][rec.id]=rec;persist();push(k,rec.id)}
+function put(k,rec){rec.u=Date.now();S[k][rec.id]=rec;S.changed=rec.u;persist();push(k,rec.id);setSync()}
 function remove(k,id){const r=S[k][id];if(!r)return null;const prev={...r};put(k,{...r,del:true});return prev}
 function restore(k,prev){const {del,...rest}=prev;put(k,rest)}
 
@@ -152,31 +152,67 @@ const has=(t,...vals)=>vals.some(v=>String(v??'').toLowerCase().includes(t));
 /* ---------- device storage + backup files ---------- */
 const clean=r=>JSON.parse(JSON.stringify(r));
 function push(){}
-function setSync(){const el=$('sync');const lb=S.lastBackup?new Date(S.lastBackup):null;
-  const old=!lb||Date.now()-lb>3*864e5;
+const hasData=()=>KINDS.some(k=>live(k).length);
+function setSync(){const el=$('sync');if(!el)return;
   if(!lsOk){el.textContent='Not saving: tap for help';el.className='err';return}
-  el.textContent=old&&live('orders').length?'Saved on phone · back up':'Saved on this phone';el.className=old&&live('orders').length?'off':''}
+  if(snapFail){el.textContent='Auto backup failed: tap';el.className='err';return}
+  const unsaved=hasData()&&(S.changed||0)>(S.lastBackup||0);
+  el.textContent=unsaved?'Saved · tap to back up to iCloud':'Saved · backed up';el.className=unsaved?'off':''}
+
+/* automatic backups: a checked copy in IndexedDB (separate from main storage) every 2 minutes when something changed */
+let snapFail=false,lastSnapSig='';const SNAP_KEEP=50,SNAP_DAYS=14;
+function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('fm-orders-backups',1);r.onupgradeneeded=()=>r.result.createObjectStore('snaps',{keyPath:'at'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+function tx(db,mode,fn){return new Promise((res,rej)=>{const t=db.transaction('snaps',mode);const st=t.objectStore('snaps');const out=fn(st);t.oncomplete=()=>res(out?.result??out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})}
+const counts=o=>KINDS.map(k=>Object.values(o[k]||{}).filter(r=>r&&!r.del).length);
+async function listSnaps(){const db=await idb();const all=await tx(db,'readonly',st=>st.getAll());db.close();return (all||[]).sort((a,b)=>b.at-a.at)}
+async function snapshot(force){
+  const sig=String(S.changed||0);if(!hasData()||(!force&&sig===lastSnapSig))return;
+  const data=backupText(),at=Date.now(),c=counts(S);
+  try{const db=await idb();await tx(db,'readwrite',st=>st.put({at,data,c}));
+    const back=await tx(db,'readonly',st=>st.get(at));
+    const ok=back&&JSON.stringify(counts(JSON.parse(back.data)))===JSON.stringify(c);
+    if(!ok)throw new Error('check failed');
+    const all=(await tx(db,'readonly',st=>st.getAll())).sort((a,b)=>b.at-a.at);const keep=new Set(all.slice(0,SNAP_KEEP).map(x=>x.at)),days=new Set();
+    for(const x of all){const d=new Date(x.at).toDateString();if(!days.has(d)&&days.size<SNAP_DAYS){days.add(d);keep.add(x.at)}}
+    const drop=all.filter(x=>!keep.has(x.at));if(drop.length)await tx(db,'readwrite',st=>drop.forEach(x=>st.delete(x.at)));
+    db.close();lastSnapSig=sig;S.lastSnap=at;snapFail=false;try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}
+  }catch(e){snapFail=true}
+  setSync()}
+setInterval(()=>snapshot(),120000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')snapshot()});
+async function restoreSnap(at){const snaps=await listSnaps();const sn=snaps.find(x=>x.at===at);if(!sn){toast('That backup is gone');return}
+  let j;try{j=JSON.parse(sn.data)}catch{toast('That backup is damaged. Pick another.');return}
+  await snapshot(true);const before=clean(Object.fromEntries(KINDS.map(k=>[k,S[k]])));
+  for(const k of KINDS)S[k]=j[k]||{};S.changed=Date.now();persist();closeSheet();renderMain();setSync();
+  toast(`Restored backup from ${when(at)}`,()=>{for(const k of KINDS)S[k]=before[k];S.changed=Date.now();persist();renderMain();setSync()})}
+async function fillSnaps(){const el=$('snaps');if(!el)return;let snaps=[];try{snaps=await listSnaps()}catch{el.innerHTML='<p class="sub">Automatic backups are not available in this browser.</p>';return}
+  if(!snaps.length){el.innerHTML='<p class="sub">No automatic backups yet. The first one is made 2 minutes after you add something.</p>';return}
+  el.innerHTML=snaps.map((x,i)=>{const [cu,o,it]=x.c||[];return `<div class="li"><span><b>${esc(when(x.at))}</b>${i==0?' <span class="pre">latest</span>':''}<span class="sub">${esc(o)} orders · ${esc(cu)} customers · ${esc(it)} items</span></span><button class="btn" data-act="snap-restore" data-at="${esc(x.at)}">Restore</button></div>`}).join('')}
 try{navigator.storage?.persist?.()}catch{}
 function backupText(){const o={app:'market-orders',v:1,at:Date.now()};for(const k of KINDS)o[k]=S[k];return JSON.stringify(o)}
 function mergeIn(txt){let j;try{j=JSON.parse(txt)}catch{toast('That is not a backup');return}
   let n=0;for(const k of KINDS){const src=j[k]||{};for(const id of Object.keys(src)){const r=src[id];if(!r||typeof r!=='object')continue;const l=S[k][id];if(!l||(r.u||0)>(l.u||0)){S[k][id]={...r,id};n++}}}
   if(!n&&!KINDS.some(k=>j[k])){toast('That is not a backup');return}
   persist();closeSheet();renderMain();setSync();toast(n?`Brought in ${n} record${n==1?'':'s'}`:'Already up to date')}
-function openBackup(){const lb=S.lastBackup?when(S.lastBackup):'never';
+function openBackup(note){const lb=S.lastBackup?when(S.lastBackup):'never';
   showSheet(`<div class="sh" role="dialog" aria-modal="true" aria-label="Backup">${head('Backup')}
    <div class="shb">
+    ${note?`<p style="color:var(--tom);font-weight:600">${esc(note)}</p>`:''}
     ${lsOk?'':'<p style="color:var(--tom);font-weight:600">This browser is not keeping your data. Open the app from its Home Screen icon, and don’t use a private tab.</p>'}
-    <p class="sub">Your orders live on this phone only. Save a backup file at the end of each market day, to Files, iCloud Drive, WhatsApp or email. Last backup: ${esc(lb)}.</p>
-    <h3>Save</h3><div class="stackf"><button class="big add" data-act="bk-save">Save backup file</button><button class="big btn" data-act="bk-copy">Copy backup as text</button></div>
+    <h3>Back up to iCloud</h3><p class="sub">Tap below, then choose <b>Save to Files → iCloud Drive</b>. Last iCloud backup: ${esc(lb)}.</p>
+    <div class="stackf"><button class="big add" data-act="bk-save">Back up to iCloud</button><button class="big btn" data-act="bk-copy">Copy backup as text</button></div>
+    <h3>Automatic backups on this phone</h3><p class="sub">Every 2 minutes, if anything changed, a checked copy is kept apart from the app’s main storage. The last 50 are kept, plus one a day for 2 weeks. Restoring first saves what you have now, so you can undo.</p>
+    ${snapFail?'<p style="color:var(--tom);font-weight:600">The last automatic backup failed. The newest good one is listed below.</p>':''}
+    <div id="snaps"><p class="sub">Loading…</p></div>
     <h3>Bring data in</h3><p class="sub">Adds records from a backup file, or from text copied from the online version. Nothing here is deleted.</p>
     <div class="stackf"><label class="big btn" style="display:grid;place-items:center">Choose backup file<input type="file" id="bk-file" accept=".json,application/json,text/plain" hidden></label>
     <textarea id="bk-text" rows="4" placeholder="Or paste backup text here"></textarea><button class="big btn pri" data-act="bk-paste">Bring in pasted text</button></div>
-   </div></div>`,'backup')}
-async function saveBackup(){const txt=backupText(),name=`market-orders-backup-${new Date().toLocaleDateString('en-CA')}.json`;
+   </div></div>`,'backup');fillSnaps()}
+async function saveBackup(){const txt=backupText(),d=new Date(),name=`market-orders-backup-${d.toLocaleDateString('en-CA')}-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}.json`;
   const file=new File([txt],name,{type:'application/json'});
   try{if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:'Market orders backup'});done();return}}catch(e){if(e?.name==='AbortError')return}
   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);done();
-  function done(){S.lastBackup=Date.now();persist();setSync();closeSheet();toast('Backup saved')}}
+  function done(){S.lastBackup=Date.now();persist();setSync();closeSheet();toast('Backup saved');snapshot(true)}}
 async function saveFile(name,text,type){const file=new File([text],name,{type});
   try{if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:name});return true}}catch(e){if(e?.name==='AbortError')return false}
   const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);return true}
@@ -231,7 +267,7 @@ function renderMain(){
     <div class="bar"><input id="q-items" type="search" placeholder="Search items" value="${esc(q.items)}" autocomplete="off"></div>
     <div class="chips" id="chips"></div><div id="list"></div>
     <div class="foot"><button class="link" data-act="items-up">Upload items file</button><button class="link" data-act="items-down">Download items file</button></div>
-    <div class="foot"><span class="sub">App version 5</span><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
+    <div class="foot"><span class="sub">App version 6</span><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
   renderList();
 }
 function refresh(){if($('list'))renderList();if(sheet?.type==='order'){updCust();updCats();updGrid()}}
@@ -413,6 +449,7 @@ document.addEventListener('click',e=>{
   case 'items-paste':importItems($('items-text').value);break;
   case 'items-down':if(!live('items').length){toast('No items yet');break}saveFile('market-items.csv',itemsCsv(),'text/csv').then(ok=>ok&&toast('Items file saved'));break;
   case 'bk-save':saveBackup();break;
+  case 'snap-restore':restoreSnap(+b.dataset.at);break;
   case 'bk-copy':navigator.clipboard.writeText(backupText()).then(()=>toast('Backup copied'),()=>{$('bk-text').value=backupText();$('bk-text').select();toast('Select and copy the text')});break;
   case 'bk-paste':mergeIn($('bk-text').value.trim());break;
   }
@@ -439,6 +476,7 @@ function copyCsv(){const cell=v=>{const s=String(v??'');return /[",\n]/.test(s)?
 
 /* ---------- boot ---------- */
 function start(data){
+  setTimeout(async()=>{try{if(loadBroken||!hasData()){const sn=(await listSnaps())[0];if(sn&&(sn.c||[]).some(n=>n>0))openBackup(loadBroken?'The app’s storage was damaged. Restore your newest automatic backup below.':'The app is empty, but there are automatic backups. Restore one below if you lost data.')}}catch{}},400);
   if(data?.tab)tab=data.tab;
   renderMain();setSync();if(!lsOk)toast('This browser is not saving data');
   let sd=null;try{sd=JSON.parse(localStorage.getItem(KEY+'-draft')||'null')}catch{}

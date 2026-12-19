@@ -1,5 +1,5 @@
 // Bump VERSION whenever any file changes so phones pick up the update.
-const VERSION = 'v5';
+const VERSION = 'v6';
 const FILES = ['./', './index.html', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, {cache: 'reload'})))).then(() => self.skipWaiting()));
