@@ -147,9 +147,15 @@ function waText(o,c){const nm=(c?.name||'').trim();
   const L=[`Hi ${nm||'there'}, thank you for your order!`,'',`*Order #${o.n}*`];
   for(const l of o.lines||[])L.push(`• ${l.qty} × ${l.name}: ${fmt(l.price*l.qty)}`);
   if(+o.delivery)L.push(`• Delivery: ${fmt(o.delivery)}`);
-  L.push(`*Total: ${fmt(total(o))}*`,o.paid?'Payment received, thank you.':'Payment: pending');
+  L.push(`*Total: ${fmt(total(o))}*`,'',o.paid?`We have received your payment of ${fmt(total(o))}. Thank you!`:`Payment of ${fmt(total(o))} is pending.`);
   if(o.pre)L.push('','As this is a pre-order, could you please share:','1. Your delivery address','2. The name and phone number of the person receiving it, if it is someone else');
   return L.join('\n')}
+function askPay(id){const o=S.orders[id],c=o&&custOf(o);if(!c?.phone)return;
+  showSheet(`<div class="sh" role="dialog" aria-modal="true" aria-label="Payment">${head('WhatsApp '+esc(cname(c)))}
+   <div class="shb"><h3>Has order #${esc(o.n)} (${esc(fmt(total(o)))}) been paid?</h3>
+    <div class="stackf"><button class="big add" data-act="wa-pay" data-v="1" data-id="${esc(id)}">Yes, paid${o.paid?' ✓':''}</button>
+    <button class="big btn" data-act="wa-pay" data-v="0" data-id="${esc(id)}">Not paid yet${o.paid?'':' ✓'}</button></div>
+    <p class="sub">This updates the order and writes the matching message.</p></div></div>`,'wapay')}
 function openWA(phone,text){const url=`https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`;let w=null;try{w=window.open(url,'_blank')}catch{}if(!w)location.href=url}
 const cname=c=>c?(c.name||c.phone||c.email||'Customer'):'Walk-up';
 const custOf=o=>o.cust?S.customers[o.cust]:null;
@@ -278,7 +284,7 @@ function renderMain(){
     <div class="bar"><input id="q-items" type="search" placeholder="Search items" value="${esc(q.items)}" autocomplete="off"></div>
     <div class="chips" id="chips"></div><div id="list"></div>
     <div class="foot"><button class="link" data-act="items-up">Upload items file</button><button class="link" data-act="items-down">Download items file</button></div>
-    <div class="foot"><span class="sub">App version 7</span><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
+    <div class="foot"><span class="sub">App version 8</span><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
   renderList();
 }
 function refresh(){if($('list'))renderList();if(sheet?.type==='order'){updCust();updCats();updGrid()}}
@@ -447,9 +453,10 @@ document.addEventListener('click',e=>{
   case 'new-cust':openCust();break;
   case 'open-cust':openCust(id);break;
   case 'save-cust':saveCust();break;
-  case 'wa-order':{const o=S.orders[id],c=o&&custOf(o);if(c?.phone)openWA(c.phone,waText(o,c));break}
-  case 'wa-cust':{const c=S.customers[id];if(!c?.phone)break;const o=live('orders').filter(x=>x.cust===id).sort((a,b)=>b.created-a.created)[0];openWA(c.phone,o?waText(o,c):`Hi ${c.name||'there'}, `);break}
-  case 'save-wa':{const ph=S.customers[draft.cust]?.phone||draft.nc?.phone;const o=saveOrder();if(o&&ph)openWA(ph,waText(o,custOf(o)));break}
+  case 'wa-order':askPay(id);break;
+  case 'wa-pay':{let o=S.orders[id];const c=o&&custOf(o);if(!c?.phone)break;const paid=b.dataset.v==='1';if(!!o.paid!==paid){o={...o,paid};put('orders',o)}closeSheet();renderList();openWA(c.phone,waText(o,c));break}
+  case 'wa-cust':{const c=S.customers[id];if(!c?.phone)break;const o=live('orders').filter(x=>x.cust===id).sort((a,b)=>b.created-a.created)[0];if(o)askPay(o.id);else openWA(c.phone,`Hi ${c.name||'there'}, `);break}
+  case 'save-wa':{const ph=S.customers[draft.cust]?.phone||draft.nc?.phone;const o=saveOrder();if(o&&ph)askPay(o.id);break}
   case 'cust-order':closeSheet();tab='orders';renderMain();openOrder(null,id);break;
   case 'del-cust':{const prev=remove('customers',draft.id);closeSheet();renderMain();toast(`${cname(prev)} deleted`,()=>{restore('customers',prev);renderMain()});break}
   case 'new-item':openItem();break;
