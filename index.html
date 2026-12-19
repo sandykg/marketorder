@@ -231,7 +231,7 @@ function renderMain(){
     <div class="bar"><input id="q-items" type="search" placeholder="Search items" value="${esc(q.items)}" autocomplete="off"></div>
     <div class="chips" id="chips"></div><div id="list"></div>
     <div class="foot"><button class="link" data-act="items-up">Upload items file</button><button class="link" data-act="items-down">Download items file</button></div>
-    <div class="foot"><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
+    <div class="foot"><span class="sub">App version 5</span><label>Currency symbol <input id="cur" value="${esc(S.cur)}" maxlength="4" autocomplete="off"></label></div>`;
   renderList();
 }
 function refresh(){if($('list'))renderList();if(sheet?.type==='order'){updCust();updCats();updGrid()}}
